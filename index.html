@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ka">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spin Bottle Georgia</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top, #1f2438, #0e1017);
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      text-align: center;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 20px;
+      padding: 22px;
+    }
+    .room { font-size: 13px; opacity: 0.8; margin-bottom: 4px; }
+    .player { font-size: 18px; font-weight: 700; margin-bottom: 14px; }
+    .players {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      justify-content: center;
+      margin-bottom: 14px;
+    }
+    .chip {
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+    }
+    #bottle {
+      width: 126px;
+      height: 126px;
+      margin: 10px auto 20px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 2px solid rgba(255, 255, 255, 0.2);
+      display: grid;
+      place-items: center;
+      font-size: 54px;
+      transition: transform 2.6s cubic-bezier(0.15, 0.85, 0.2, 1);
+      user-select: none;
+    }
+    .actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+    button {
+      padding: 12px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 0;
+      border-radius: 12px;
+      cursor: pointer;
+    }
+    #spinBtn { background: #3b82f6; color: #fff; }
+    #inviteBtn { background: rgba(255, 255, 255, 0.16); color: #fff; }
+    .status { margin-top: 14px; font-size: 12px; opacity: 0.8; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="room" id="roomLabel">ოთახი: იტვირთება...</div>
+    <div class="player" id="playerLabel">მოთამაშე: ...</div>
+    <div class="players" id="playersList"></div>
+    <div id="bottle">🍾</div>
+    <div class="actions">
+      <button id="spinBtn">დატრიალება</button>
+      <button id="inviteBtn">მოწვევის კოპირება</button>
+    </div>
+    <div class="status" id="statusText">ვუერთდები ოთახს...</div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://zchvqlxsuspkjioonpuh.supabase.co";
+    const SUPABASE_KEY = "sb_publishable_bfrGGniaT4o_sfnEmvGivg_IcO9lh00";
+    const BOT_USERNAME = "SpinBottleGeorgia";
+
+    const tg = window.Telegram?.WebApp;
+    tg?.ready();
+    tg?.expand();
+
+    const tgUser = tg?.initDataUnsafe?.user;
+    const myTgId = tgUser?.id || Math.floor(100000 + Math.random() * 900000);
+    const myName = tgUser?.first_name || `Guest_${String(myTgId).slice(-4)}`;
+    const roomId = tg?.initDataUnsafe?.start_param || "room_TEST01";
+
+    document.getElementById("roomLabel").textContent = `ოთახი: ${roomId}`;
+    document.getElementById("playerLabel").textContent = `მოთამაშე: ${myName}`;
+
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    const bottle = document.getElementById("bottle");
+    const statusText = document.getElementById("statusText");
+    const playersList = document.getElementById("playersList");
+
+    let currentAngle = 0;
+    let lastNonce = 0;
+    let spinning = false;
+
+    function applySpin(targetAngle, nonce) {
+      if (nonce <= lastNonce) return;
+      lastNonce = nonce;
+      spinning = true;
+      currentAngle = targetAngle;
+      bottle.style.transform = `rotate(${currentAngle}deg)`;
+      statusText.textContent = `ბოთლი გაჩერდა ${Math.round(currentAngle % 360)}°-ზე`;
+      setTimeout(() => { spinning = false; }, 2650);
+    }
+
+    async function refreshPlayers() {
+      const { data, error } = await sb
+        .from("room_players")
+        .select("tg_id, name, seat")
+        .eq("room_id", roomId)
+        .order("seat", { ascending: true });
+      if (error) return;
+      playersList.innerHTML = (data || [])
+        .map(p => `<span class="chip">${p.name}</span>`)
+        .join("");
+    }
+
+    async function initRoom() {
+      const { data: existingRoom } = await sb
+        .from("rooms")
+        .select("*")
+        .eq("id", roomId)
+        .maybeSingle();
+
+      if (!existingRoom) {
+        await sb.from("rooms").insert({
+          id: roomId,
+          host_tg_id: myTgId,
+          last_spin_angle: 0,
+          spin_nonce: 0,
+          status: "lobby"
+        });
+      } else {
+        currentAngle = Number(existingRoom.last_spin_angle || 0);
+        lastNonce = Number(existingRoom.spin_nonce || 0);
+        bottle.style.transition = "none";
+        bottle.style.transform = `rotate(${currentAngle}deg)`;
+        requestAnimationFrame(() => {
+          bottle.style.transition = "transform 2.6s cubic-bezier(0.15, 0.85, 0.2, 1)";
+        });
+      }
+
+      const { data: currentPlayers } = await sb
+        .from("room_players")
+        .select("seat")
+        .eq("room_id", roomId);
+
+      const nextSeat = (currentPlayers || []).length;
+      await sb.from("room_players").upsert({
+        room_id: roomId,
+        tg_id: myTgId,
+        name: myName,
+        seat: nextSeat
+      });
+
+      await refreshPlayers();
+      statusText.textContent = "ოთახი აქტიურია (Realtime ჩართულია)";
+
+      sb.channel(`room_${roomId}`)
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "rooms",
+          filter: `id=eq.${roomId}`
+        }, payload => {
+          const r = payload.new;
+          if (!r) return;
+          applySpin(Number(r.last_spin_angle || 0), Number(r.spin_nonce || 0));
+        })
+        .on("postgres_changes", {
+          event: "*",
+          schema: "public",
+          table: "room_players",
+          filter: `room_id=eq.${roomId}`
+        }, () => {
+          refreshPlayers();
+        })
+        .subscribe();
+    }
+
+    document.getElementById("spinBtn").onclick = async () => {
+      if (spinning) return;
+      const nextNonce = lastNonce + 1;
+      const nextAngle = currentAngle + 1080 + Math.floor(Math.random() * 360);
+      applySpin(nextAngle, nextNonce);
+
+      const { error } = await sb
+        .from("rooms")
+        .update({
+          last_spin_angle: nextAngle,
+          spin_nonce: nextNonce,
+          updated_at: new Date().toISOString()
+        })
+        .eq("id", roomId);
+
+      if (error) {
+        statusText.textContent = `ბაზის შეცდომა: ${error.message}`;
+      }
+    };
+
+    document.getElementById("inviteBtn").onclick = async () => {
+      const link = `https://t.me/${BOT_USERNAME}?startapp=${roomId}`;
+      try {
+        await navigator.clipboard.writeText(link);
+        if (tg?.showPopup) {
+          tg.showPopup({ title: "დაკოპირდა", message: link, buttons: [{ type: "ok" }] });
+        } else {
+          alert(`დაკოპირდა: ${link}`);
+        }
+      } catch {
+        prompt("დააკოპირე ბმული:", link);
+      }
+    };
+
+    initRoom();
+  </script>
+</body>
+</html>
